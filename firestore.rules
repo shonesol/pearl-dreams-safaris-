@@ -1,0 +1,90 @@
+rules_version = '2';
+// Brendava Firestore rules.
+// Public writes (reviews, chat, messages, bookings) require a Firebase session that the Worker issued
+// ONLY after Cloudflare Turnstile passed (custom claim human=true, valid 24 h). Admins keep full access.
+//
+// IMPORTANT: publish these only AFTER bv-config.js is filled in and the Worker is live, otherwise
+// visitors cannot post reviews or chat. Test in Firebase console > Firestore > Rules > Rules Playground first.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null
+        && 'email' in request.auth.token
+        && request.auth.token.email in [
+          'pearldreamssafari@gmail.com'
+        ];
+      // Hardening, once both admin emails show as verified in Firebase Authentication > Users, append:
+      //   && request.auth.token.email_verified == true
+    }
+
+    function isHuman() {
+      return request.auth != null
+        && 'human' in request.auth.token
+        && request.auth.token.human == true
+        && request.auth.token.human_until * 1000 > request.time.toMillis();
+    }
+
+    function str(v, max) { return v is string && v.size() > 0 && v.size() <= max; }
+
+    function threadOwnerOk(tid) {
+      return !exists(/databases/$(database)/documents/threads/$(tid))
+        || get(/databases/$(database)/documents/threads/$(tid)).data.get('uid', request.auth.uid) == request.auth.uid;
+    }
+
+    // Admins can do everything
+    match /{document=**} { allow read, write: if isAdmin(); }
+
+    // Public website content: anyone can read (unchanged from your current rules; review companyDocuments/staff)
+    match /{col}/{id} {
+      allow read: if col in ['siteSettings','heroSlides','gallery','photos','videos',
+        'reviews','stories','news','tours','staff','companyDocuments','itineraries'];
+    }
+
+    // Visitors can only CREATE (never read, edit or delete), and only as a verified human, with size limits
+    match /reviews/{id} {
+      allow create: if isHuman()
+        && request.resource.data.keys().hasOnly(['name','rating','comment','createdAt'])
+        && str(request.resource.data.name, 80)
+        && str(request.resource.data.comment, 1000)
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && request.resource.data.createdAt is int;
+    }
+    match /messages/{id} { allow create: if isHuman() && request.resource.data.keys().size() <= 20; }
+    match /bookings/{id} { allow create: if isHuman() && request.resource.data.keys().size() <= 30; }
+
+    // Live chat: each thread belongs to the verified visitor (uid) who started it.
+    match /threads/{tid} {
+      allow create: if isHuman()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid','name','email','updatedAt','lastText','lastFrom','unreadAdmin','createdAt'])
+        && str(request.resource.data.name, 100)
+        && str(request.resource.data.email, 200)
+        && request.resource.data.lastFrom == 'user';
+
+      // Threads created before this update have no uid; the first verified visitor to write claims it
+      // (they already hold the unguessable thread id). New threads are locked to their owner.
+      allow update: if isHuman()
+        && resource.data.get('uid', request.auth.uid) == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['uid','name','email','updatedAt','lastText','lastFrom','unreadAdmin'])
+        && str(request.resource.data.name, 100)
+        && str(request.resource.data.email, 200)
+        && request.resource.data.lastFrom == 'user';
+
+      match /messages/{mid} {
+        // A brand-new chat has no thread document yet (nothing to protect), so reading is allowed until it exists.
+        allow read: if isHuman() && threadOwnerOk(tid);
+
+        allow create: if isHuman()
+          && get(/databases/$(database)/documents/threads/$(tid)).data.uid == request.auth.uid
+          && request.resource.data.keys().hasOnly(['from','text','createdAt'])
+          && request.resource.data.from == 'user'
+          && str(request.resource.data.text, 2000)
+          && request.resource.data.createdAt is int;
+      }
+    }
+  }
+}
