@@ -1,6 +1,4 @@
-/* Brendava security + AI settings (all values here are PUBLIC; secrets live only in the Worker).
-   Until apiBase AND turnstileSiteKey are filled in, the site keeps working exactly as before
-   (legacy mode: no Turnstile, no AI widget). Fill both in to switch the protections on. */
+
 window.BV_CONFIG = {
   apiBase: "",            // your Worker URL, e.g. "https://brendava-global-ai.YOURNAME.workers.dev"
   turnstileSiteKey: "",   // Cloudflare dashboard > Turnstile > your widget > Site key (public)
